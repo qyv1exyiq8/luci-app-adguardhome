@@ -1,0 +1,2 @@
+https://github.com/sirpdboy/luci-app-adguardhome
+https://github.com/xztxy/luci-app-autoupdate

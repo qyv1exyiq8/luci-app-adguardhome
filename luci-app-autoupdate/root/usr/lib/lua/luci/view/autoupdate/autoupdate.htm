@@ -1,0 +1,322 @@
+<%+cbi/valueheader%>
+<div class="cbi-value-field">
+    <input class="cbi-button cbi-button-apply" type="button" value="<%:检查更新%>"
+        onclick="startUpdateProcess()" id="upgrade-btn" />
+    <span id="status-message" class="status-message"></span>
+</div>
+
+<div class="autoupdate-log-panel" id="autoupdate-log-panel">
+    <div class="autoupdate-log-head">
+        <span class="autoupdate-log-title"><%:实时更新日志%> <small>/tmp/autoupdate.log</small></span>
+        <span class="autoupdate-log-actions">
+            <span id="autoupdate-log-state" class="autoupdate-log-state is-idle"><%:空闲%></span>
+            <label class="autoupdate-log-follow"><input type="checkbox" id="autoupdate-log-follow" checked /> <%:自动滚动%></label>
+            <input class="cbi-button cbi-button-small" type="button" value="<%:刷新日志%>" id="autoupdate-log-refresh" />
+            <input class="cbi-button cbi-button-small" type="button" value="<%:复制日志%>" id="autoupdate-log-copy" />
+        </span>
+    </div>
+    <pre id="autoupdate-log" class="autoupdate-log-box"><%:正在加载日志...%></pre>
+    <div class="autoupdate-log-foot">
+        <span id="autoupdate-log-meta"></span>
+        <span id="autoupdate-log-jump" class="autoupdate-log-jump" title="<%:滚动到底部%>">↓ <%:回到底部%></span>
+    </div>
+</div>
+
+<style type="text/css">
+.autoupdate-log-panel {
+    margin: 10px 0 4px;
+    border: 1px solid rgba(128, 128, 128, .28);
+    border-radius: 6px;
+    overflow: hidden;
+    font-size: 12px;
+}
+.autoupdate-log-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    background: rgba(128, 128, 128, .10);
+    border-bottom: 1px solid rgba(128, 128, 128, .22);
+}
+.autoupdate-log-title { font-weight: 600; }
+.autoupdate-log-title small { font-weight: 400; opacity: .65; margin-left: 6px; }
+.autoupdate-log-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.autoupdate-log-follow { display: inline-flex; align-items: center; gap: 4px; margin: 0; font-weight: 400; cursor: pointer; }
+.autoupdate-log-follow input { margin: 0; }
+.autoupdate-log-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 1px 8px;
+    border-radius: 10px;
+    font-size: 11px;
+}
+.autoupdate-log-state::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+}
+.autoupdate-log-state.is-idle { color: #2b9348; }
+.autoupdate-log-state.is-running { color: #e07a00; }
+.autoupdate-log-box {
+    margin: 0;
+    padding: 10px 12px;
+    height: 240px;
+    overflow: auto;
+    background: rgba(0, 0, 0, .03);
+    color: inherit;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    font-size: 12px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.autoupdate-log-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 10px;
+    font-size: 11px;
+    opacity: .75;
+    border-top: 1px solid rgba(128, 128, 128, .18);
+}
+.autoupdate-log-jump { cursor: pointer; }
+.autoupdate-log-jump:hover { text-decoration: underline; }
+.autoupdate-log-actions .cbi-button-small { padding: 2px 8px; font-size: 11px; }
+</style>
+
+<script type="text/javascript">
+(function() {
+    const URLS = {
+        check:   '<%=url("admin/system/autoupdate/do_check")%>',
+        upgrade: '<%=url("admin/system/autoupdate/do_upgrade")%>',
+        status:  '<%=url("admin/system/autoupdate/check_status")%>',
+        log:     '<%=url("admin/system/autoupdate/get_log")%>'
+    };
+
+    const el = {
+        btn:        document.getElementById('upgrade-btn'),
+        status:     document.getElementById('status-message'),
+        log:        document.getElementById('autoupdate-log'),
+        state:      document.getElementById('autoupdate-log-state'),
+        follow:     document.getElementById('autoupdate-log-follow'),
+        refresh:    document.getElementById('autoupdate-log-refresh'),
+        copy:       document.getElementById('autoupdate-log-copy'),
+        meta:       document.getElementById('autoupdate-log-meta'),
+        jump:       document.getElementById('autoupdate-log-jump')
+    };
+
+    let logText = null;
+    let logTimer = null;
+    let statusTimer = null;
+    let activeMode = '';
+    let busy = false;
+    let follow = true;
+
+    const setStatus = (text, error) => {
+        el.status.textContent = text || '';
+        el.status.style.color = error ? '#d44' : '#4a4';
+    };
+
+    const setButton = (disabled, text) => {
+        el.btn.disabled = !!disabled;
+        if (text) el.btn.value = text;
+    };
+
+    const setLogState = (running, mode) => {
+        el.state.textContent = running
+            ? (mode === 'check' ? '<%:检测中%>' : '<%:升级中%>')
+            : '<%:空闲%>';
+        el.state.className = 'autoupdate-log-state ' + (running ? 'is-running' : 'is-idle');
+    };
+
+    const scrollToBottom = () => {
+        el.log.scrollTop = el.log.scrollHeight;
+    };
+
+    const renderLog = (text, data) => {
+        if (text === logText) return;
+        logText = text;
+        el.log.textContent = text || '<%:暂无日志，点击检查更新或刷新日志%>';
+        const kb = (data.size / 1024).toFixed(1);
+        el.meta.textContent = '<%:日志大小%>: ' + kb + ' KB'
+            + (data.truncated ? '（<%:仅显示最后 128 KB%>）' : '');
+        if (follow) scrollToBottom();
+    };
+
+    const scheduleLog = (delay) => {
+        clearTimeout(logTimer);
+        logTimer = setTimeout(fetchLog, delay);
+    };
+
+    const ensureStatusWatch = (mode) => {
+        if (statusTimer) return;
+        activeMode = mode || 'upgrade';
+        setButton(true, activeMode === 'check' ? '检测中...' : '升级中...');
+        statusTimer = setTimeout(pollStatus, 500);
+    };
+
+    const fetchLog = async () => {
+        try {
+            const res = await fetch(URLS.log, { cache: 'no-store' });
+            const data = await res.json();
+            setLogState(data.running, data.mode);
+            renderLog(data.log, data);
+            if (data.running) ensureStatusWatch(data.mode);
+            scheduleLog(data.running ? 500 : 4000);
+        } catch (e) {
+            scheduleLog(3000);
+        }
+    };
+
+    const startLogPolling = () => {
+        clearTimeout(logTimer);
+        fetchLog();
+    };
+
+    const startUpgrade = async () => {
+        setButton(true, '升级中...');
+        setStatus('正在启动升级...');
+        const res = await fetch(URLS.upgrade, { method: 'POST' });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.message);
+        activeMode = 'upgrade';
+        setButton(true, '升级中...');
+        setStatus(data.message || '后台升级已启动');
+        setLogState(true, 'upgrade');
+        startLogPolling();
+        statusTimer = setTimeout(pollStatus, 500);
+    };
+
+    const pollStatus = async () => {
+        try {
+            const res = await fetch(URLS.status, { cache: 'no-store' });
+            const data = await res.json();
+            setLogState(data.running, data.mode);
+            fetchLog();
+
+            if (data.running || data.is_upgrading) {
+                statusTimer = setTimeout(pollStatus, 500);
+                return;
+            }
+
+            statusTimer = null;
+            const mode = data.mode || activeMode;
+            setButton(false, '<%:检查更新%>');
+
+            if (mode === 'check') {
+                setStatus(data.message, !data.success);
+                if (data.success && data.has_update && confirm(data.message)) {
+                    try {
+                        await startUpgrade();
+                        return;
+                    } catch (e) {
+                        setStatus(e.message || '升级启动失败', true);
+                    }
+                }
+            } else {
+                setStatus(data.message, !data.success);
+            }
+            activeMode = '';
+        } catch (e) {
+            statusTimer = setTimeout(pollStatus, 2000);
+        }
+    };
+
+    window.startUpdateProcess = async () => {
+        if (busy) return;
+        busy = true;
+        setButton(true, '处理中...');
+        setStatus('正在处理请求...');
+
+        try {
+            const statusRes = await fetch(URLS.status, { cache: 'no-store' });
+            const statusData = await statusRes.json();
+
+            if (statusData.is_upgrading || statusData.running) {
+                activeMode = statusData.mode || 'upgrade';
+                setButton(true, activeMode === 'check' ? '检测中...' : '升级中...');
+                setStatus(statusData.message || '任务进行中');
+                setLogState(true, activeMode);
+                startLogPolling();
+                statusTimer = setTimeout(pollStatus, 500);
+                return;
+            }
+
+            const res = await fetch(URLS.check, { method: 'POST' });
+            const data = await res.json();
+
+            if (data.is_upgrading || data.running) {
+                activeMode = 'check';
+                setButton(true, '检测中...');
+                setStatus(data.message || '正在检测云端版本...');
+                setLogState(true, 'check');
+                startLogPolling();
+                statusTimer = setTimeout(pollStatus, 500);
+                return;
+            }
+
+            if (!data.success) throw new Error(data.message);
+            setStatus(data.message);
+            fetchLog();
+        } catch (e) {
+            setButton(false, '<%:检查更新%>');
+            setStatus(e.message || '操作失败,请查看日志', true);
+            fetchLog();
+        } finally {
+            busy = false;
+        }
+    };
+
+    el.log.addEventListener('scroll', () => {
+        const atBottom = el.log.scrollHeight - el.log.scrollTop - el.log.clientHeight < 24;
+        follow = atBottom;
+        el.follow.checked = atBottom;
+    });
+
+    el.follow.addEventListener('change', () => {
+        follow = el.follow.checked;
+        if (follow) scrollToBottom();
+    });
+
+    el.jump.addEventListener('click', () => {
+        follow = true;
+        el.follow.checked = true;
+        scrollToBottom();
+    });
+
+    el.refresh.addEventListener('click', () => {
+        startLogPolling();
+    });
+
+    el.copy.addEventListener('click', async () => {
+        const text = logText || el.log.textContent;
+        try {
+            await navigator.clipboard.writeText(text);
+            el.copy.value = '<%:已复制%>';
+            setTimeout(() => { el.copy.value = '<%:复制日志%>'; }, 1500);
+        } catch (e) {
+            el.log.focus();
+            const range = document.createRange();
+            range.selectNodeContents(el.log);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+            document.execCommand('copy');
+            sel.removeAllRanges();
+        }
+    });
+
+    startLogPolling();
+    if (location.search.indexOf('upgrade_started=1') !== -1) {
+        setStatus('<%:升级已启动，正在显示实时日志...%>');
+        setButton(true, '升级中...');
+        statusTimer = setTimeout(pollStatus, 500);
+    }
+})();
+</script>
+<%+cbi/valuefooter%>
