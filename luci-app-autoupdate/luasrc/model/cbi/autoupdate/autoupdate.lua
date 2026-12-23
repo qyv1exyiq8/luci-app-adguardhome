@@ -136,8 +136,8 @@ function button_upgrade_firmware.write(self, section)
     os.execute(string.format(
         "rm -f /tmp/autoupgrade.pid /tmp/autoupgrade.exitcode /tmp/autoupgrade.mode; " ..
         "echo upgrade > /tmp/autoupgrade.mode; " ..
-        "(%s > /tmp/autoupdate.log 2>&1; echo $? > /tmp/autoupgrade.exitcode; " ..
-        "rm -f /tmp/autoupgrade.pid /tmp/autoupgrade.mode) & echo $! > /tmp/autoupgrade.pid",
+        "(%s > /tmp/autoupdate.log 2>&1; echo $? > /tmp/autoupgrade.exitcode) & " ..
+        "echo $! > /tmp/autoupgrade.pid",
         upgrade_command))
     
     luci.http.redirect(luci.dispatcher.build_url("admin/system/autoupdate") .. "?upgrade_started=1")

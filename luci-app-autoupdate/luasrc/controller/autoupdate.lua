@@ -44,12 +44,15 @@ local function start_background(command, mode)
     os.execute("rm -f " .. PID_FILE .. " " .. EXIT_FILE .. " " .. MODE_FILE)
     write_file(MODE_FILE, mode)
 
+    -- 后台进程只写退出码，PID/MODE 文件交由 check_status 读取后统一清理。
+    -- 若在此处提前 rm MODE_FILE，短时任务（如 AutoUpdate -c）结束时会先删掉
+    -- MODE_FILE 再被 check_status 读取，导致 mode 回落为 "upgrade"，
+    -- 把"检查到新版本"误报成"升级成功"而永不触发下载。
     local cmd = string.format(
         "(%s > %s 2>&1; "..
-        "echo $? > %s; "..
-        "rm -f %s %s) & "..
+        "echo $? > %s) & "..
         "echo $! > %s",
-        command, LOG_FILE, EXIT_FILE, PID_FILE, MODE_FILE, PID_FILE
+        command, LOG_FILE, EXIT_FILE, PID_FILE
     )
     return os.execute(cmd) == 0
 end
